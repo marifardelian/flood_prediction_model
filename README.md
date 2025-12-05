@@ -250,7 +250,59 @@ python train_video_seg.py \
   --new --log
 ```
 
-## 4 Copyright
+## 4 Recent Updates (December 2025)
+
+### Water Level Estimation System Enhancements
+
+**1. Calibration System for Real-World Measurements**
+- Added `--ref-height` parameter: specify the real-world height of reference object in meters
+- Added `--ref-height-px` parameter: specify the pixel height of reference object in image
+- Automatic conversion from pixel measurements to meters using calibration factor
+- Outputs both pixel and meter measurements in separate CSV files
+
+**2. Continuous Water Level Tracking**
+- Green box reference now acts as a gauge with 0 at the bottom
+- **Negative values**: water is below the green box (hasn't reached reference yet)
+- **0 meters**: water at the bottom of green box
+- **Positive values**: water rising through and above the green box
+- Measurements continuously track water surface position as it rises
+
+**3. Enhanced Water Surface Detection**
+- Improved algorithm to find the actual water surface (top edge of water)
+- Bidirectional search (both above and below reference point)
+- Tracks water level even when it exceeds the reference box height
+- Smooth continuous measurements without jumps or plateaus
+
+**4. Enhanced Output Files**
+- `waterlevel.csv`: Raw pixel measurements
+- `waterlevel_meters.csv`: Calibrated measurements in meters
+- `calibration.txt`: Conversion factor documentation
+- `waterlevel_meters.png` or `waterlevel_px.png`: Visualization plots
+- `viz/`: Frame-by-frame visualization images showing green reference box
+
+**5. Visualization Updates**
+- Removed red measurement lines for cleaner visualization
+- Green reference box remains visible to show gauge position
+- Water segmentation overlay maintained
+
+**Modified Files:**
+- `est_waterlevel.py`: Added calibration parameters
+- `estimation/reference_tracking.py`: Complete rewrite of water level measurement logic
+- Backup files preserved: `*.backup` for both files
+
+**Usage Example with Calibration:**
+```bash
+python est_waterlevel.py \
+  --test-path=WaterDataset/test_videos/LSU_20200624/ \
+  --test-name=LSU_june_test \
+  --opt=ref \
+  --ref-height=2.0 \
+  --ref-height-px=100
+```
+
+This gives you accurate flood level measurements in real-world units (meters) that continuously track water rise and fall relative to a fixed reference point.
+
+## 5 Copyright
 ```
 @article{liang2023v,
   title={V-FloodNet: A video segmentation system for urban flood detection and quantification},
