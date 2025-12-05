@@ -17,6 +17,10 @@ def get_parser():
                         help='A file or directory to save output results.')
     parser.add_argument('--opt', type=str,
                         help='Estimation options. "people", "stopsign", or "ref"')
+    parser.add_argument('--ref-height', type=float, default=None,
+                        help='Real-world height of reference object in meters (for calibration)')
+    parser.add_argument('--ref-height-px', type=float, default=None,
+                        help='Height of reference object in pixels (for calibration)')
 
     return parser.parse_args()
 
@@ -34,7 +38,8 @@ def main(args):
     if args.opt in ['people', 'stopsign']:
         est_by_obj_detection(img_list, water_mask_list, out_dir, args.opt)
     elif args.opt == 'ref':
-        est_by_reference(img_list, water_mask_list, out_dir, record_dir, args.test_name)
+        est_by_reference(img_list, water_mask_list, out_dir, record_dir, args.test_name, 
+                        args.ref_height, args.ref_height_px)
     else:
         raise NotImplementedError(args.opt)
 

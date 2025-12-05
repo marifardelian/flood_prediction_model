@@ -102,18 +102,23 @@ def get_video_ref(ref_img, ref_bbox_path, tracker_num, enable_tracker):
         np.savetxt(ref_bbox_path, np.array(ref_bbox), '%.4f')
 
     if enable_tracker:
-        tracker = cv2.MultiTracker_create()
-        for i in range(tracker_num):
-            tracker.add(cv2.TrackerCSRT_create(), ref_img, tuple(ref_bbox[i]))
-        # tracker = cv2.TrackerCSRT_create()
-        # tracker.init(ref_img, ref_bbox)
+        # Use legacy MultiTracker for OpenCV 4.5.1+
+        try:
+            tracker = cv2.legacy.MultiTracker_create()
+            for i in range(tracker_num):
+                tracker.add(cv2.legacy.TrackerCSRT_create(), ref_img, tuple(ref_bbox[i]))
+        except AttributeError:
+            # Fallback for older OpenCV versions
+            tracker = cv2.MultiTracker_create()
+            for i in range(tracker_num):
+                tracker.add(cv2.TrackerCSRT_create(), ref_img, tuple(ref_bbox[i]))
     else:
         tracker = None
 
     return ref_bbox, tracker
 
 
-def est_by_reference(img_list, water_mask_list, out_dir, record_dir, test_name):
+def est_by_reference(img_list, water_mask_list, out_dir, record_dir, test_name, ref_height_m=None, ref_height_px=None):
     if 'houston' in test_name:
         enable_tracker = False
         enable_calib = False
@@ -176,7 +181,11 @@ def est_by_reference(img_list, water_mask_list, out_dir, record_dir, test_name):
             waterlevel_list = [[0 for _ in range(tracker_num)]]
 
         img_name = os.path.basename(img_list[i])[:-4]
-        timestamp = datetime.strptime(img_name, '%Y-%m-%d-%H-%M-%S')
+        try:
+            timestamp = datetime.strptime(img_name, '%Y-%m-%d-%H-%M-%S')
+        except ValueError:
+            # Handle numeric filenames (like 0, 1, 2, etc.)
+            timestamp = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0) + pd.Timedelta(minutes=int(img_name))
         timestamp_list.append(timestamp)
         # Get points of reference objs
 
@@ -192,16 +201,37 @@ def est_by_reference(img_list, water_mask_list, out_dir, record_dir, test_name):
             x, y, w, h = [int(v) for v in ref_bbox[t]]
             cv2.rectangle(viz_img, (x, y), (x + w, y + h), (0, 200, 0), 2)
 
+            # Use bottom of green box as reference point (y + h = 0 level)
             key_pt = (int(x + w / 2), int(y + h))
-
-            for y in range(key_pt[1] + 1, water_mask.shape[0]):
-                if water_mask[y][key_pt[0]] == water_label_id:
-                    waterlevel_est[t] = y - key_pt[1]
-                    if waterlevel_est[t] == 1:
-                        waterlevel_est[t] = np.NaN
-                    else:
-                        cv2.line(viz_img, key_pt, (key_pt[0], y), (0, 0, 200), 2)
+            
+            # Search upward for the TOP edge of water (transition from water to non-water)
+            water_surface_y = None
+            
+            # Start from bottom and search upward
+            for y_search in range(key_pt[1], -1, -1):
+                if water_mask[y_search][key_pt[0]] == water_label_id:
+                    # Found water, now find where it ends (the surface)
+                    for y_surface in range(y_search, -1, -1):
+                        if water_mask[y_surface][key_pt[0]] != water_label_id:
+                            # Found the transition - surface is one pixel below
+                            water_surface_y = y_surface + 1
+                            break
+                    if water_surface_y is None:
+                        # Water extends to top of image
+                        water_surface_y = 0
                     break
+            
+            # If no water found above reference, search below
+            if water_surface_y is None:
+                for y_search in range(key_pt[1] + 1, water_mask.shape[0]):
+                    if water_mask[y_search][key_pt[0]] == water_label_id:
+                        # Water found below - use this as surface
+                        water_surface_y = y_search
+                        break
+            
+            # Calculate distance from reference (bottom of box) to water surface
+            if water_surface_y is not None:
+                waterlevel_est[t] = key_pt[1] - water_surface_y  # Positive when water above reference
 
         waterlevel_list.append(waterlevel_est)
         cv2.imwrite(os.path.join(viz_dir, f'{img_name}.png'), viz_img)
@@ -212,6 +242,29 @@ def est_by_reference(img_list, water_mask_list, out_dir, record_dir, test_name):
         waterlevel_px[:, i] = gaussian_filter1d(waterlevel_px[:, i], sigma=2, mode='nearest')
         column_names.append(f'est_ref{i}_px')
 
+    # Calculate calibration factor if reference height is provided
+    if ref_height_m is not None and ref_height_px is not None:
+        px_to_meter = ref_height_m / ref_height_px
+        waterlevel_m = waterlevel_px * px_to_meter
+        
+        # Save calibrated water depth in meters
+        waterlevel_path = os.path.join(out_dir, 'waterlevel_meters.csv')
+        column_names_m = [f'est_ref{i}_m' for i in range(tracker_num)]
+        waterlevel_df_m = pd.DataFrame(waterlevel_m, index=timestamp_list, columns=column_names_m)
+        waterlevel_df_m['est_avg_m'] = np.nanmean(waterlevel_m, axis=1)
+        waterlevel_df_m.to_csv(waterlevel_path)
+        
+        # Save calibration info
+        calib_path = os.path.join(out_dir, 'calibration.txt')
+        with open(calib_path, 'w') as f:
+            f.write(f'Reference height: {ref_height_m} meters\n')
+            f.write(f'Reference height: {ref_height_px} pixels\n')
+            f.write(f'Conversion factor: {px_to_meter} meters/pixel\n')
+        
+        print(f'Calibration: {px_to_meter:.6f} meters/pixel')
+        print(f'Water depth results saved to {waterlevel_path}')
+
+    # Save pixel measurements
     waterlevel_path = os.path.join(out_dir, 'waterlevel.csv')
     waterlevel_df = pd.DataFrame(waterlevel_px, index=timestamp_list, columns=column_names)
     waterlevel_df['est_avg_px'] = np.nanmean(waterlevel_px, axis=1)
@@ -220,13 +273,24 @@ def est_by_reference(img_list, water_mask_list, out_dir, record_dir, test_name):
     fig = plt.figure(figsize=(20, 10))
     ax = fig.add_subplot(111)
 
-    ax.plot(timestamp_list, waterlevel_df['est_avg_px'], 'o', label='Average')
-    if tracker_num > 1:
-        for i in range(tracker_num):
-            ax.plot(timestamp_list, waterlevel_df[f'est_ref{i}_px'], 'o', label=f'Estimate by ref {i}')
-        ax.legend(loc='lower right', fontsize=fontsize)
+    # Plot in meters if calibrated, otherwise in pixels
+    if ref_height_m is not None and ref_height_px is not None:
+        ax.plot(timestamp_list, waterlevel_df_m['est_avg_m'], 'o', label='Average')
+        if tracker_num > 1:
+            for i in range(tracker_num):
+                ax.plot(timestamp_list, waterlevel_df_m[f'est_ref{i}_m'], 'o', label=f'Estimate by ref {i}')
+            ax.legend(loc='lower right', fontsize=fontsize)
+        ax.set_ylabel('Estimated Water Depth (meters)', fontsize=fontsize)
+        waterlevel_path = os.path.join(out_dir, 'waterlevel_meters.png')
+    else:
+        ax.plot(timestamp_list, waterlevel_df['est_avg_px'], 'o', label='Average')
+        if tracker_num > 1:
+            for i in range(tracker_num):
+                ax.plot(timestamp_list, waterlevel_df[f'est_ref{i}_px'], 'o', label=f'Estimate by ref {i}')
+            ax.legend(loc='lower right', fontsize=fontsize)
+        ax.set_ylabel('Estimated Water Level (pixel)', fontsize=fontsize)
+        waterlevel_path = os.path.join(out_dir, 'waterlevel_px.png')
 
-    ax.set_ylabel('Estimated Water Level (pixel)', fontsize=fontsize)
     ax.xaxis.set_major_locator(ticker_locator)
     ax.xaxis.set_major_formatter(time_fmt)
 
@@ -234,6 +298,5 @@ def est_by_reference(img_list, water_mask_list, out_dir, record_dir, test_name):
     plt.setp(ax.get_yticklabels(), fontsize=fontsize)
     # ax.legend(loc='lower right', fontsize=fontsize)
 
-    waterlevel_path = os.path.join(out_dir, 'waterlevel_px.png')
     fig.tight_layout()
     fig.savefig(waterlevel_path, dpi=300)
